@@ -1,123 +1,145 @@
-# Offline Smart Doorbell
+# DoorWatch
 
-EC-ENG 535/635 Course Project, Fall 2026, UMass Amherst
+An offline smart doorbell for a Raspberry Pi 4 with a USB webcam. All models run on the Pi.
 
-Instructor: Prof. Fatima Anwar
+**What it does**
+- **Notices visitors by itself.** The camera watches the door (a cheap motion check first, then a person detector), so no sensor is needed. The doorbell button means "they rang".
+- **Recognizes people.** Every visit is one of: a **name** (known person), **Unknown person**, **Person, face not visible**, or **No one**. During the first seconds of a visit it keeps looking for a better photo, so someone walking up with their head turned is upgraded once their face shows.
+- **Remembers unknown visitors.** Unknown faces are grouped: *"Unknown visitor U3 is back (4th visit)"*. Give U3 a name with one click and they become a known person.
+- **Describes visitors** in one sentence (*"a man in a red jacket carrying a box"*) using a small vision-language model.
+- **Spots deliveries and watches the package.** After a delivery it checks the doorstep: *"📦 Package left at the door"*, then *"picked up by Zoya"* or *"⚠️ taken, last person at the door: unknown visitor U2"*.
+- **Loitering alert** when someone stays at the door (default 60 s) without ringing.
+- **Answers questions about past visits**: *"Did a package arrive today?"*, *"Was any unknown person here more than once?"*. Common questions (last visitor, who came, packages, repeat visitors) are answered straight from the visit log, instantly and exactly; anything else goes to the small text model.
+- **Daily summary** of the day's visits (default 21:00).
+- Live web page for phone or laptop, a visit log (`data/visitors.csv`) and optional phone alerts.
 
-Team: Zoya Siddiqui, Vijay Rayavarapu
+## Models (all on the Pi)
 
-## Motivation
+| Job | Model | Runs with | Size |
+|---|---|---|---|
+| Person detection | SSD MobileNet v2 (COCO), int8-quantized | LiteRT (TensorFlow Lite) | 6 MB |
+| Face detection | YuNet CNN (dlib HOG as a backup for close-ups) | OpenCV (ONNX) | 0.3 MB |
+| Face recognition | dlib ResNet face embeddings (128 numbers per face) | dlib | 22 MB |
+| Descriptions, delivery and package checks, photo questions | SmolVLM-500M, 8-bit | llama.cpp | ~0.5 GB |
+| Questions about past visits, daily summary | Qwen2.5-0.5B, 4-bit (optional) | llama.cpp | ~0.4 GB |
 
-Most smart doorbells (Ring, Nest, etc.) send video to the cloud to recognize who is at the door. That means footage of your family and visitors is stored on someone else's servers, and the "smart" features stop working if the internet goes down. We want to build a doorbell that does all of the recognition locally on a Raspberry Pi, so nothing leaves the device.
-
-Getting a face recognition model to run on a Pi is not that hard by itself. What we're more interested in is how well it works once you account for the Pi's limits (no GPU, limited memory, overheating under load) and for what a doorbell actually sees. People at a door are often at an angle, wearing hats or masks, or standing in bad lighting, and most of them are strangers the system has never seen. The system has to say "unknown" for those people instead of matching them to the closest household member. Mistaking a stranger for a family member is a much worse error than the reverse, so we care a lot about where we set the matching threshold.
-
-We also want to see what happens when we shrink the models with quantization. Converting a model to INT8 makes it faster and smaller, but it can change the face embeddings slightly, which could mean the threshold we picked for the full model no longer works.
-
-## Design Goals
-
-We set some initial targets, which we'll adjust after we get our first measurements:
-
-- Everything runs offline, with no network calls needed for recognition
-- A decision within about half a second of someone showing up
-- At least 5 FPS while someone is in front of the camera
-- Strangers wrongly recognized as household members less than 1% of the time
-- Household members correctly recognized at least 90% of the time
-- All models together under 20 MB
-- Adding a new person should take 10 photos or fewer and no retraining
-
-## System Blocks
-
-The camera runs continuously, but we only run the models when simple motion detection (comparing consecutive frames) sees something change, or when someone presses the doorbell button. This saves compute and should help with overheating. When triggered, we detect the face, crop and align it, and pass it through an embedding model. We compare the resulting embedding to the stored embeddings of each household member using cosine similarity. If the best match is above our threshold, it's that person; otherwise it's "unknown."
-
-We'll start with the face_recognition library as a baseline, then replace it with smaller TensorFlow Lite models (such as MobileFaceNet) that we can quantize and compare against it.
-
-Rather than deciding from a single frame, we'll combine the results from a few frames in a row, since one blurry frame shouldn't decide the outcome.
-
-For the delivery-person feature, we'll try fine-tuning a small classifier on images of delivery uniforms and packages. We aren't sure how much good training data we'll find for this, so we're treating it as a stretch goal.
-
-```mermaid
-flowchart LR
-    A[Pi Camera] --> B[Frame Capture]
-    P[Doorbell Button] --> C
-    B --> M{Motion?}
-    M -- No --> B
-    M -- Yes --> C[Face / Person Detection]
-    C --> D[Align + Crop]
-    C --> H[Delivery Classifier]
-    D --> E[Embedding Model]
-    E --> F[Match vs Enrolled Faces]
-    G[(Enrolled Embeddings)] --> F
-    F --> T[Combine Over Frames]
-    H --> T
-    T --> I[Known / Unknown / Delivery]
-    I --> J[Telegram Alert]
-    I --> W[Web Dashboard]
-    I --> K[Log + Snapshot]
+```
+camera ─► motion check ─► person detector ─► face detector ─► face embeddings ─► known / unknown memory
+   │                                                                        │
+   └─ visit = from arrival until they leave (best photo, ring, loitering)   ▼
+                                       snapshot + visitors.csv + web page + alerts
+                                                     │
+                     SmolVLM: description, delivery? ─► package watch on the doorstep
+                     Qwen2.5: questions about the log, daily summary
 ```
 
-## Deliverables
+## Hardware
 
-- The full pipeline running offline on the Pi
-- A script to enroll new household members
-- Known / unknown / delivery-person classification
-- Phone notifications, a live web dashboard, and a local log with snapshots
-- Results and plots comparing the baseline with the quantized TFLite models
-- A live demo and final report
-
-## Hardware Requirements
-
-- Raspberry Pi running Raspberry Pi OS (Bookworm)
-- Raspberry Pi Camera Module
-- Push button on the GPIO pins as the doorbell
-- microSD card and power supply
-- Heatsink or fan (we will document the cooling setup since temperature is one of our measurements)
-
-## Software Requirements
-
-- Python 3
-- picamera2 (camera)
-- RPi.GPIO (doorbell button)
-- OpenCV, NumPy, Pillow (image processing)
-- face_recognition / dlib (baseline face recognition)
-- TensorFlow Lite (lightweight quantized models)
-- Google Colab (training and model conversion)
-- Flask, Flask-SocketIO, eventlet, gunicorn (live web dashboard)
-- Telegram bot API (phone alerts)
-- scikit-learn, Matplotlib (evaluation and plots)
-
-## Team Roles
-
-| Role | Team Member |
+| Part | Connection |
 |---|---|
-| Setup | Vijay |
-| Software | Zoya |
-| Networking | Vijay |
-| Algorithm design | Zoya |
-| Research | Zoya, Vijay |
-| Writing | Zoya, Vijay |
+| USB webcam | any USB port (found automatically) |
+| Push button (optional) | GPIO17 (pin 11) and GND (pin 9) |
+| PIR sensor (optional) | VCC → 5V (pin 2), GND → pin 6, OUT → GPIO27 (pin 13); set `PIR_ENABLED=1` |
 
-## Timeline
+## Install
 
-| Dates | Plan | Who |
+```bash
+git clone https://github.com/neural682/offline-smart-doorbell ~/doorwatch
+cd ~/doorwatch
+./install.sh                          # fresh install (builds dlib: 30-60 min)
+./install.sh --copy-venv /path/venv   # or copy a venv that already has face_recognition
+```
+
+**Updating** to a new version (keeps your data, settings, venv and downloaded models):
+```bash
+cd ~ && rm -rf /tmp/dwu && unzip -q doorwatch.zip -d /tmp/dwu && /tmp/dwu/doorwatch/update.sh
+```
+
+## Run
+
+Use **tmux** so everything keeps running if SSH disconnects (`Ctrl+b` then `d` to leave a window, `tmux attach -t NAME` to return).
+
+```bash
+tmux new -s doorwatch      # 1. the doorbell
+cd ~/doorwatch && ./run.sh
+
+tmux new -s vlm            # 2. vision model (optional; first run downloads it)
+cd ~/doorwatch && ./vlm.sh
+
+tmux new -s llm            # 3. text model (optional; first run downloads it)
+cd ~/doorwatch && ./llm.sh
+```
+Open `http://<Pi IP>:5000` (find the IP with `hostname -I`). DoorWatch notices the models when they start; the status bar shows which are running. Without the text model, history questions use the vision model's server (answers are weaker).
+
+The language models need llama.cpp, built once (20-40 min):
+```bash
+cd ~ && git clone --depth 1 https://github.com/ggml-org/llama.cpp && cd llama.cpp
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_TESTS=OFF
+cmake --build build --config Release -j3 --target llama-server
+```
+
+## Add known people
+
+Stand in front of the webcam, type the name and click **📸 Add from camera** 3-5 times (turn your head a little each time). Or upload photos, or name a remembered unknown visitor under **Unknown Visitors**.
+
+## Measure performance
+
+```bash
+./venv/bin/python benchmark.py
+```
+Runs every detector on the saved snapshots and prints how often each finds a person/face and its average time on this Pi (`data/benchmark.csv` has the details). The web page also shows each model's time for every visit, and the status bar shows how many camera frames the motion check skipped.
+
+## Settings
+
+Edit `doorwatch.env` (see `doorwatch.env.example` for everything), then restart DoorWatch. The most useful ones:
+
+| Setting | Default | Meaning |
 |---|---|---|
-| Oct 3 | Repo and proposal submitted | Both |
-| Oct 5 – 16 | Read up on related work, set up the Pi, camera, and button, get the capture loop and motion detection working, plan the test-set collection | Zoya, Vijay |
-| Oct 19 – 30 | face_recognition baseline, LFW results, collect our own test set, first version of alerts and dashboard | Zoya, Vijay |
-| Nov 2 – 13 | Train and convert TFLite models, run the full pipeline on the Pi, enrollment script, first latency numbers | Zoya, Vijay |
-| Nov 16 – 25 | Quantization and model comparison, threshold tuning, enrollment-size tests, delivery classifier | Zoya, Vijay |
-| Nov 30 – Dec 6 | Full evaluation, temperature tests, photo spoofing test, plots | Both |
-| Dec 7 onward | Demo prep and final report | Both |
+| `CAMERA_TRIGGER` | `1` | Start visits when the camera sees a person |
+| `LOITER_SECONDS` | `60` | Loitering alert after this long without ringing |
+| `ABSENCE_SECONDS` | `8` | A visit ends when nobody has been seen for this long |
+| `CAMERA_INDEX` | `-1` | Camera number; `-1` finds it automatically |
+| `TOLERANCE` | `0.5` | Known-person matching; lower is stricter. The log shows each face's distance to the nearest known person, to help tune it |
+| `UNKNOWN_MATCH` | `0.55` | How similar two unknown faces must be to count as the same visitor |
+| `PACKAGE_CHECK_SECONDS` | `120` | How often the doorstep is checked while a package waits |
+| `SUMMARY_TIME` | `21:00` | Daily summary alert (empty = off) |
+| `PUSHOVER_TOKEN` / `PUSHOVER_USER` | empty | Phone alerts (needs internet) |
 
-We'll adjust these once the check-in dates are announced.
+## Files
 
-## References
+```
+doorwatch/
+├── app.py              web page and API
+├── dw/                 the doorbell: camera watch, visits, models, memory, alerts
+├── models/             person detector (.tflite), face detector (.onnx); vlm/ and llm/ after download
+├── run.sh  vlm.sh  llm.sh  install.sh  update.sh
+├── get_model.py        downloads the language models (used by vlm.sh / llm.sh)
+├── benchmark.py        measures the detectors on saved snapshots
+├── prompt_test.py      compares description prompts on your snapshots (vision model running)
+├── test_inputs.py      button + PIR test
+├── templates/ static/  web page
+└── data/               known_faces/, captures/ (raw/ = without boxes), unknown/, visitors.csv
+```
 
-1. Howard et al., "MobileNets: Efficient Convolutional Neural Networks for Mobile Vision Applications," arXiv:1704.04861, 2017.
-2. Schroff, Kalenichenko, Philbin, "FaceNet: A Unified Embedding for Face Recognition and Clustering," CVPR 2015.
-3. Chen et al., "MobileFaceNets: Efficient CNNs for Accurate Real-Time Face Verification on Mobile Devices," arXiv:1804.07573, 2018.
-4. Deng et al., "ArcFace: Additive Angular Margin Loss for Deep Face Recognition," CVPR 2019.
-5. Bazarevsky et al., "BlazeFace: Sub-millisecond Neural Face Detection on Mobile GPUs," arXiv:1907.05047, 2019.
-6. Jacob et al., "Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference," CVPR 2018.
-7. Huang et al., "Labeled Faces in the Wild," UMass Amherst Tech Report 07-49, 2007.
-8. TensorFlow Lite docs: https://www.tensorflow.org/lite
+## Limits worth knowing
+
+- The camera trigger needs light; at night it needs an IR camera or a lamp.
+- A poster or TV showing a person can start a visit.
+- Small language models can be wrong, especially when counting or reading small text. Package checks are confirmed twice before alerting.
+- Recognition needs a mostly front-facing face; side views are usually "Unknown person".
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "Camera ✗" | `ls /dev/video*`; replug the webcam; set `CAMERA_INDEX` |
+| `GPIO busy` or `Port 5000 is in use` | An old DoorWatch is still running: `pkill -f "python app.py"` |
+| Visits start too often | Raise `PRESENCE_CONFIRM` or `PERSON_THRESHOLD` |
+| Known person shows "Unknown" | Add more photos from the camera, or raise `TOLERANCE` to 0.55 |
+| Strangers recognized as a known person | Lower `TOLERANCE` (e.g. 0.45); check the "nearest ... distance" numbers in the log |
+| "Vision model off" | Start `./vlm.sh` in its own tmux window and wait until it is listening |
+| Model download stops | Run `./vlm.sh` (or `./llm.sh`) again; it resumes |
+
+## Project
+
+Course project, UMass Amherst, Fall 2026, by Zoya Siddiqui and Vijay Rayavarapu. The original proposal is in [docs/PROPOSAL.md](docs/PROPOSAL.md).

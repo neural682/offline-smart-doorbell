@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DoorWatch</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- Served from the Pi so the page works without internet -->
+    <script src="/static/js/socket.io.min.js"></script>
+</head>
+<body>
+    <header>
+        <h1>🚪 DoorWatch</h1>
+        <p>Offline smart doorbell</p>
+        <div class="status-bar">
+            <span class="pill" id="st-conn">Connecting...</span>
+            <span class="pill" id="st-camera">Camera</span>
+            <span class="pill" id="st-watch">Camera trigger</span>
+            <span class="pill" id="st-door">Door</span>
+            <span class="pill" id="st-button">Button</span>
+            <span class="pill" id="st-pir">PIR</span>
+            <span class="pill" id="st-vlm">Vision model</span>
+            <span class="pill" id="st-llm">Text model</span>
+            <span class="pill" id="st-alerts">Phone alerts</span>
+        </div>
+        <p class="models-line" id="st-models"></p>
+        <div class="banner hidden" id="package-banner"></div>
+    </header>
+
+    <main class="layout">
+        <div class="col">
+            <section>
+                <h2>Live Camera</h2>
+                <div class="video-container">
+                    <img id="video-feed" src="/stream" alt="Live camera feed">
+                    <div id="alert-overlay" class="hidden"><span id="alert-text">🔔 Someone is at the door</span></div>
+                </div>
+                <button id="btn-trigger" class="btn btn-primary">🔔 Ring (test)</button>
+            </section>
+
+            <section>
+                <h2>Ask DoorWatch</h2>
+                <p class="info-text small">Questions about past visits. Answered on the Pi from the visit log.</p>
+                <div class="chips" id="history-chips">
+                    <button type="button" class="chip">Did a package arrive today?</button>
+                    <button type="button" class="chip">Who came today?</button>
+                    <button type="button" class="chip">Was any unknown person here more than once?</button>
+                    <button type="button" class="chip">What was the last visitor wearing?</button>
+                </div>
+                <form id="history-form" class="ask-form">
+                    <input type="text" id="history-input" maxlength="300" placeholder="e.g. When did someone in red come?" autocomplete="off">
+                    <button type="submit" class="btn btn-primary" id="history-btn">Ask</button>
+                </form>
+                <div id="history-answer" class="history-answer hidden"></div>
+            </section>
+
+            <section>
+                <div class="section-head">
+                    <h2>Today</h2>
+                    <div>
+                        <button class="btn btn-small" id="btn-summary">↻</button>
+                        <button class="btn btn-small" id="btn-summary-ai">✨ Friendly version</button>
+                    </div>
+                </div>
+                <p id="summary-text" class="summary">Loading...</p>
+                <p id="summary-ai" class="summary ai hidden"></p>
+            </section>
+
+            <section>
+                <h2>Known People</h2>
+                <form id="add-face-form">
+                    <input type="text" id="person-name" placeholder="Person's name" maxlength="40" required>
+                    <button type="button" class="btn btn-primary" id="btn-camera">📸 Add from camera</button>
+                    <p class="info-text small">Stand in front of the webcam and click 3-5 times, turning your head slightly each time.</p>
+                    <input type="file" id="person-image" accept="image/*">
+                    <button type="submit" class="btn btn-secondary" id="btn-add">➕ Upload photo</button>
+                    <div class="form-message" id="form-message"></div>
+                </form>
+                <button id="btn-rebuild" class="btn btn-warning">🔄 Rebuild from data/known_faces</button>
+                <div class="people-list" id="people-list"></div>
+            </section>
+        </div>
+
+        <div class="col">
+            <section class="visitors-section">
+                <h2>Recent Visitors</h2>
+                <div id="visitor-list" class="visitor-list">
+                    <p class="empty-state">No visitors yet</p>
+                </div>
+            </section>
+
+            <section>
+                <h2>Unknown Visitors</h2>
+                <p class="info-text small">DoorWatch remembers unknown faces. Give someone a name and they become a known person.</p>
+                <div id="unknown-list" class="unknown-list"></div>
+            </section>
+        </div>
+    </main>
+
+    <div id="viewer" class="viewer hidden">
+        <div class="viewer-box">
+            <button class="viewer-close" id="viewer-close" title="Close">✕</button>
+            <img id="viewer-img" alt="Visitor snapshot">
+            <p id="viewer-text"></p>
+            <p id="viewer-desc" class="viewer-desc"></p>
+            <div class="ask">
+                <div class="ask-head">
+                    <h3>Ask about this photo</h3>
+                    <span class="pill" id="vlm-status">Vision model...</span>
+                </div>
+                <div class="chips" id="photo-chips">
+                    <button type="button" class="chip">What are they holding?</button>
+                    <button type="button" class="chip">Is there a delivery logo?</button>
+                    <button type="button" class="chip">How many people are there?</button>
+                </div>
+                <form id="ask-form" class="ask-form">
+                    <input type="text" id="ask-input" maxlength="300" placeholder="Ask a question about this photo" autocomplete="off">
+                    <button type="submit" class="btn btn-primary" id="ask-btn">Ask</button>
+                </form>
+                <div id="ask-history" class="ask-history"></div>
+            </div>
+        </div>
+    </div>
+
+    <footer><p>DoorWatch · everything runs on the Raspberry Pi</p></footer>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

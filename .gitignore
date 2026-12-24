@@ -218,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DoorWatch: private data, settings and downloaded models
+data/
+doorwatch.env
+models/vlm/
+models/llm/
+*.gguf
+*.part
